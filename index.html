@@ -45,6 +45,8 @@ h1{font-size:32px;line-height:1.15;margin:0;letter-spacing:-.01em}
 .empty p{margin:0 auto;max-width:42ch;text-align:center;color:var(--mute)}
 
 .tools{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:20px;max-width:460px}
+.tools .wide{grid-column:1/-1}
+.steps{margin:0 0 18px;padding-left:22px;display:grid;gap:8px}
 .tools .btn{justify-content:flex-start;min-height:56px;border:0;border-radius:16px}
 
 /* Quét mã, tạo mã */
@@ -149,6 +151,7 @@ dialog p{margin:0 0 16px}
   <symbol id="i-rot" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.500-5.400M17 3v4h-4"/></symbol>
   <symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M4 12h16"/></symbol>
   <symbol id="i-qr" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2.500v2.500M20 14v2.500M14 20h2.500M20 20h-.010"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M7 3h10v18H7zM12 8v6M9 11h6M11 18h2"/></symbol>
   <symbol id="i-torch" viewBox="0 0 24 24"><path d="M13 3L6 13h5l-1 8 7-10h-5z"/></symbol>
 </svg>
 
@@ -158,6 +161,7 @@ dialog p{margin:0 0 16px}
   <div class="tools">
     <button class="btn" id="goScan"><svg class="i"><use href="#i-scan"/></svg>Quét mã</button>
     <button class="btn" id="goMake"><svg class="i"><use href="#i-qr"/></svg>Tạo mã</button>
+    <button class="btn wide" id="goInstall" hidden><svg class="i"><use href="#i-home"/></svg>Thêm vào màn hình chính</button>
   </div>
   <div id="homeEmpty" class="empty" hidden>
     <svg viewBox="0 0 230 150" fill="none" aria-hidden="true">
@@ -297,6 +301,11 @@ dialog p{margin:0 0 16px}
   <div class="bar"><div><button class="btn" id="mkSave" disabled>Tải ảnh</button><button class="btn main" id="mkShare" disabled>Chia sẻ</button></div></div>
 </main>
 
+<dialog id="insDlg" aria-labelledby="insT">
+  <h2 id="insT" tabindex="-1" autofocus style="outline:0">Thêm vào màn hình chính</h2>
+  <ol id="insB" class="steps"></ol>
+  <div class="acts"><button class="btn main" id="insX">Đã hiểu</button></div>
+</dialog>
 <dialog id="resDlg" aria-labelledby="resT">
   <h2 id="resT" tabindex="-1" autofocus style="outline:0"></h2>
   <div id="resB"></div>

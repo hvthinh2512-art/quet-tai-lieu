@@ -166,6 +166,29 @@ async function showHome() {
 }
 $('goCam').onclick = () => go('#/cam/new');
 
+/* Nút Thêm vào màn hình chính. Chrome Android cho bấm là cài; nơi khác thì chỉ cách làm. */
+let installAsk = null;
+const asApp = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const syncInstall = () => { $('goInstall').hidden = asApp(); };
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installAsk = e; syncInstall(); });
+addEventListener('appinstalled', () => { installAsk = null; $('goInstall').hidden = true; toast('Đã thêm vào màn hình chính'); });
+function installSteps(ua) {
+  if (/Zalo|FBAN|FBAV|FB_IAB|Messenger|Instagram/i.test(ua)) return ['Trang đang mở bên trong một app khác nên chưa thêm được.', 'Bấm nút ⋮ hoặc ··· ở góc màn hình, chọn mở bằng trình duyệt (Chrome hoặc Safari).', 'Trong trình duyệt, bấm lại nút này.'];
+  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return ['Bấm nút Chia sẻ của trình duyệt (hình vuông có mũi tên hướng lên).', 'Kéo xuống, chọn "Thêm vào MH chính".', 'Bấm "Thêm".'];
+  if (/Android/i.test(ua)) return ['Bấm nút ⋮ (hoặc nút menu) của trình duyệt.', 'Chọn "Thêm vào màn hình chính" hoặc "Cài đặt ứng dụng".', 'Nếu đã thêm rồi thì mở app bằng biểu tượng "Quét" ngoài màn hình.'];
+  return ['Mở trang này bằng Chrome hoặc Edge.', 'Bấm biểu tượng cài đặt ở cuối thanh địa chỉ, hoặc tìm mục cài ứng dụng trong menu.'];
+}
+$('goInstall').onclick = async () => {
+  if (installAsk) {
+    const e = installAsk; installAsk = null; // mỗi lời mời chỉ dùng được một lần
+    try { await e.prompt(); return; } catch (err) { console.warn(err); }
+  }
+  $('insB').replaceChildren(...installSteps(navigator.userAgent).map(s => el('li', { textContent: s })));
+  $('insDlg').showModal();
+};
+$('insX').onclick = () => $('insDlg').close();
+syncInstall();
+
 /* ---------- Một tài liệu ---------- */
 async function showDoc(id) {
   const d = await get('docs', id);
