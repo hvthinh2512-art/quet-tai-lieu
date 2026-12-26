@@ -38,8 +38,8 @@ async function patch(store, id, fn) {
 }
 
 /* ---------- Gọi bộ xử lý ảnh ---------- */
-function makeWorker() {
-  const w = new Worker('engine.js'), wait = new Map(); let n = 0;
+function makeWorker(file = 'engine.js') {
+  const w = new Worker(file), wait = new Map(); let n = 0;
   w.onmessage = e => { const p = wait.get(e.data.id); wait.delete(e.data.id); e.data.err ? p[1](new Error(e.data.err)) : p[0](e.data.res); };
   w.onerror = e => { for (const p of wait.values()) p[1](new Error(e.message || 'Lỗi xử lý ảnh')); wait.clear(); };
   return (msg, move = []) => new Promise((ok, no) => { msg.id = ++n; wait.set(n, [ok, no]); w.postMessage(msg, move); });
@@ -56,7 +56,7 @@ async function decode(blob) {
 function shrink(src, max) {
   const w = src.width, h = src.height, s = Math.min(1, max / Math.max(w, h));
   const c = canvasOf(Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s))), g = c.getContext('2d', { willReadFrequently: true });
-  g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, c.width, c.height);
+  g.imageSmoothingQuality = 'high'; g.drawImage(src.el || src, 0, 0, c.width, c.height);
   return c;
 }
 const pixels = c => c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data.buffer;
@@ -137,14 +137,16 @@ async function route() {
   const [, view = '', id, extra] = location.hash.split('/');
   here = { view, id, extra };
   const old = urls; urls = [];
-  for (const s of ['home', 'doc', 'cam', 'edit']) $(s).hidden = true;
+  for (const s of ['home', 'doc', 'cam', 'edit', 'scan', 'make']) $(s).hidden = true;
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   if (view === 'doc') await showDoc(id);
   else if (view === 'cam') await showCam(id);
   else if (view === 'page') await showEdit(id);
+  else if (view === 'scan') showScan();
+  else if (view === 'make') showMake();
   else await showHome();
   old.forEach(URL.revokeObjectURL);
-  document.querySelector('meta[name=theme-color]').content = view === 'cam' || view === 'page' ? '#121513' : '#f1f2ee';
+  document.querySelector('meta[name=theme-color]').content = ['cam', 'page', 'scan'].includes(view) ? '#121513' : '#f1f2ee';
 }
 addEventListener('hashchange', route);
 
@@ -630,6 +632,6 @@ $('pdfShare').onclick = async () => {
 };
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-route();
+// Màn hình đầu tiên được mở ở cuối codes.js, khi mọi thứ đã nạp xong
 // Nạp sẵn bộ nhận diện để mở máy ảnh là dùng được ngay
 setTimeout(() => finder({ cmd: 'warm' }).catch(() => {}), 800);

@@ -1,7 +1,7 @@
 // Có mạng thì lấy bản mới, mất mạng thì dùng bản đã lưu. Bộ AI nặng và không đổi nên lưu rồi dùng luôn.
 const CACHE = 'quet-tai-lieu';
-const AI = ['ort.wasm.min.js', 'ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm', 'doccornernet_lean.ort'];
-const FILES = ['./', 'index.html', 'app.js', 'engine.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', ...AI];
+const AI = ['ort.wasm.min.js', 'ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm', 'doccornernet_lean.ort', 'zxing.js', 'zxing_full.wasm'];
+const FILES = ['./', 'index.html', 'app.js', 'engine.js', 'codes.js', 'code-worker.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', ...AI];
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); });
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', e => {

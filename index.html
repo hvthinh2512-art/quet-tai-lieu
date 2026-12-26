@@ -44,6 +44,27 @@ h1{font-size:32px;line-height:1.15;margin:0;letter-spacing:-.01em}
 .empty svg{width:100%;max-width:230px;display:block;margin:0 auto 18px}
 .empty p{margin:0 auto;max-width:42ch;text-align:center;color:var(--mute)}
 
+.tools{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:20px;max-width:460px}
+.tools .btn{justify-content:flex-start;min-height:56px;border:0;border-radius:16px}
+
+/* Quét mã, tạo mã */
+.resrow{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.resrow>div{flex:1;min-width:0}
+.resrow span{display:block;color:var(--mute);font-size:14px}
+.resrow b{overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+#resB{margin-bottom:14px;max-height:50vh;overflow:auto}
+a.btn{text-decoration:none;color:inherit}
+.chips.light{margin:0 0 18px;flex-wrap:wrap}
+.chip{flex:none;padding:8px 16px;border-radius:22px;background:var(--card);border:1.5px solid var(--line);font-weight:600;font-size:15px}
+.chip[aria-pressed=true]{background:var(--amber);border-color:var(--amber)}
+.mk{display:grid;gap:22px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));align-items:start}
+.mkout{background:var(--card);border-radius:20px;padding:16px;min-height:180px;display:grid;place-items:center;text-align:center;color:var(--mute)}
+.mkout canvas{width:100%;max-width:340px;height:auto;display:block}
+.f textarea{font:400 16px/1.45 inherit;font-family:inherit;padding:10px 12px;border:1px solid #b9beb7;border-radius:12px;min-height:92px;resize:vertical;width:100%;color:inherit}
+.f small{font-weight:400;color:var(--mute);font-size:14px}
+.ck{display:flex;align-items:center;gap:10px;min-height:44px}
+.ck input{width:22px;height:22px;accent-color:var(--amber);margin:0}
+
 /* Tài liệu */
 .top{display:flex;align-items:center;gap:6px;margin:-8px 0 16px -10px}
 .top input{flex:1;min-width:0;font-size:20px;font-weight:700;border:0;border-bottom:1.5px solid transparent;background:none;padding:8px 4px;border-radius:0}
@@ -56,7 +77,7 @@ h1{font-size:32px;line-height:1.15;margin:0;letter-spacing:-.01em}
 .pages .row span{font-variant-numeric:tabular-nums;font-weight:600}
 
 /* Máy ảnh */
-#cam,#edit{position:fixed;inset:0;background:var(--dark);color:#fff;display:flex;flex-direction:column}
+#cam,#edit,#scan{position:fixed;inset:0;background:var(--dark);color:#fff;display:flex;flex-direction:column}
 .camtop{display:flex;align-items:center;gap:6px;padding:calc(var(--sat) + 6px) 8px 6px}
 .camtop .sp{flex:1}
 .pill{padding:8px 16px;border-radius:22px;border:1.5px solid #59605b;font-weight:600;font-size:15px}
@@ -126,12 +147,18 @@ dialog p{margin:0 0 16px}
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.600 5.600L7 7M17 17l1.400 1.400M5.600 18.400L7 17M17 7l1.400-1.400"/></symbol>
   <symbol id="i-erase" viewBox="0 0 24 24"><path d="M9 19l-5-5L14 4l6 6-9 9zM9 9l6 6M8 19h12"/></symbol>
   <symbol id="i-rot" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.500-5.400M17 3v4h-4"/></symbol>
+  <symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M4 12h16"/></symbol>
+  <symbol id="i-qr" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2.500v2.500M20 14v2.500M14 20h2.500M20 20h-.010"/></symbol>
   <symbol id="i-torch" viewBox="0 0 24 24"><path d="M13 3L6 13h5l-1 8 7-10h-5z"/></symbol>
 </svg>
 
 <main id="home" class="wrap" hidden>
   <h1>Quét tài liệu</h1>
   <p class="sub">Ảnh và PDF chỉ nằm trong máy của bạn.</p>
+  <div class="tools">
+    <button class="btn" id="goScan"><svg class="i"><use href="#i-scan"/></svg>Quét mã</button>
+    <button class="btn" id="goMake"><svg class="i"><use href="#i-qr"/></svg>Tạo mã</button>
+  </div>
   <div id="homeEmpty" class="empty" hidden>
     <svg viewBox="0 0 230 150" fill="none" aria-hidden="true">
       <path d="M38 128L62 24l112 10 18 100z" fill="#fff" stroke="#1b201d" stroke-width="2"/>
@@ -222,6 +249,60 @@ dialog p{margin:0 0 16px}
   </div>
 </section>
 
+<section id="scan" hidden>
+  <div class="camtop">
+    <button class="ico" id="scX" aria-label="Đóng"><svg class="i"><use href="#i-x"/></svg></button>
+    <b>Quét mã</b><span class="sp"></span>
+    <button class="ico" id="scTorch" aria-label="Đèn" aria-pressed="false" hidden><svg class="i"><use href="#i-torch"/></svg></button>
+  </div>
+  <div class="view">
+    <video id="scVideo" playsinline muted autoplay></video>
+    <svg id="scLive"><polygon class="quad" id="scQ" hidden></polygon></svg>
+    <div class="hint" id="scHint" role="status"></div>
+    <div class="camerr" id="scErr" hidden><p id="scErrT"></p><button class="btn main" id="scPick2">Chọn ảnh có mã</button></div>
+  </div>
+  <div class="camfoot" style="display:flex;justify-content:center"><button class="btn" id="scPick" style="color:var(--ink)"><svg class="i"><use href="#i-img"/></svg>Đọc mã từ ảnh</button></div>
+</section>
+
+<main id="make" class="wrap" hidden>
+  <div class="top"><button class="ico" id="mkBack" aria-label="Về trang chủ"><svg class="i"><use href="#i-back"/></svg></button><h1 style="font-size:24px">Tạo mã</h1></div>
+  <div class="chips light" id="mkKinds"></div>
+  <div class="mk">
+    <form id="mkForm" autocomplete="off">
+      <div id="mk-text">
+        <label class="f">Link hoặc chữ<textarea id="mkText" autocapitalize="off"></textarea></label>
+        <label class="f">Chữ in dưới mã (không bắt buộc)<input id="mkCap" maxlength="80"></label>
+      </div>
+      <div id="mk-bank" hidden>
+        <label class="f">Ngân hàng nhận<select id="mkBank"></select></label>
+        <label class="f">Số tài khoản<input id="mkAcc" autocapitalize="off" maxlength="24"></label>
+        <label class="f">Tên in dưới mã (không bắt buộc)<input id="mkName" maxlength="60"></label>
+        <label class="f">Số tiền<input id="mkAmt" inputmode="numeric"><small>Để trống nếu muốn khách tự nhập</small></label>
+        <label class="f">Nội dung chuyển khoản<input id="mkNote" maxlength="50"><small>App tự bỏ dấu, vì nhiều ngân hàng không nhận chữ có dấu</small></label>
+      </div>
+      <div id="mk-wifi" hidden>
+        <label class="f">Tên Wi-Fi<input id="mkSsid" autocapitalize="off" maxlength="32"></label>
+        <label class="f">Mật khẩu<input id="mkPass" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="63"></label>
+        <label class="ck"><input type="checkbox" id="mkShow" checked>In mật khẩu dưới mã</label>
+        <label class="ck"><input type="checkbox" id="mkHid">Mạng ẩn tên</label>
+      </div>
+      <div id="mk-bar" hidden>
+        <label class="f">Loại mã vạch<select id="mkBarF"><option value="Code128">Code 128, mã tự đặt (chữ và số)</option><option value="EAN13">EAN-13, mã hàng hóa 13 số</option></select></label>
+        <label class="f">Số mã<input id="mkBar" autocapitalize="off" maxlength="40"></label>
+        <label class="f">Tên hàng, giá in dưới mã (không bắt buộc)<input id="mkBarCap" maxlength="80"></label>
+      </div>
+    </form>
+    <div class="mkout"><p id="mkMsg" role="status"></p><canvas id="mkCv" role="img" aria-label="Mã vừa tạo" hidden></canvas></div>
+  </div>
+  <div class="bar"><div><button class="btn" id="mkSave" disabled>Tải ảnh</button><button class="btn main" id="mkShare" disabled>Chia sẻ</button></div></div>
+</main>
+
+<dialog id="resDlg" aria-labelledby="resT">
+  <h2 id="resT" tabindex="-1" autofocus style="outline:0"></h2>
+  <div id="resB"></div>
+  <p class="sub" id="resN" style="margin:0 0 16px"></p>
+  <div class="acts"><button class="btn" id="resX">Đóng</button><a class="btn main" id="resOpen" target="_blank" rel="noopener noreferrer"></a></div>
+</dialog>
 <dialog id="pdfDlg" aria-labelledby="pdfH">
   <h2 id="pdfH" tabindex="-1" autofocus style="outline:0">Xuất PDF</h2>
   <label class="f">Tên file<input id="pdfName" autocomplete="off"></label>
@@ -235,6 +316,8 @@ dialog p{margin:0 0 16px}
 <div id="toast" role="status" hidden></div>
 <input type="file" id="pick" accept="image/*" multiple hidden>
 <input type="file" id="sys" accept="image/*" capture="environment" hidden>
+<input type="file" id="scFile" accept="image/*" hidden>
 <script src="app.js"></script>
+<script src="codes.js"></script>
 </body>
 </html>
