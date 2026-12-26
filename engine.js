@@ -1,4 +1,4 @@
-/* Bộ xử lý ảnh, chạy trong Web Worker. Không dùng thư viện ngoài, không gửi ảnh đi đâu.
+/* Bộ xử lý ảnh, chạy trong Web Worker. Mọi thứ chạy trên máy, không gửi ảnh đi đâu.
    detect : tìm 4 góc tờ giấy
    load   : nạp ảnh gốc
    render : kéo phẳng, xóa bóng, chỉnh sáng, xóa chữ viết tay */
@@ -43,167 +43,113 @@ function blur(p, w, h, r) {
   }
 }
 
-const angDiff = (a, b) => { const d = Math.abs(a - b) % 180; return d > 90 ? 180 - d : d; };
-
-function meet(l1, l2) {
-  const d = l1.c * l2.s - l1.s * l2.c;
-  if (Math.abs(d) < 1e-6) return null;
-  return [(l1.rho * l2.s - l2.rho * l1.s) / d, (l1.c * l2.rho - l2.c * l1.rho) / d];
+/* Mô hình AI (scanic-ml 0.2.0) chạy bằng onnxruntime-web 1.23.2, nằm cùng thư mục với trang. */
+const AI = 224;
+let aiReady = null;
+function loadAI() {
+  return aiReady = aiReady || (async () => {
+    importScripts('ort.wasm.min.js');
+    const at = f => new URL(f, self.location.href).href;
+    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.wasmPaths = { mjs: at('ort-wasm-simd-threaded.mjs'), wasm: at('ort-wasm-simd-threaded.wasm') };
+    return ort.InferenceSession.create(at('doccornernet_lean.ort'), { executionProviders: ['wasm'] });
+  })().catch(e => { aiReady = null; throw e; });
 }
 
-function detect(rgba, w, h) {
-  const N = w * h, big = Math.max(w, h), k = big / 320;
-  const planes = [0, 1, 2].map(ch => {
-    const p = new Float32Array(N);
-    for (let i = 0; i < N; i++) p[i] = rgba[i * 4 + ch];
-    closing(p, w, h, Math.round(3 * k)); // làm chữ in biến mất, chỉ còn mép giấy
-    blur(p, w, h, Math.max(1, Math.round(k)));
-    return p;
-  });
-
-  const mag = new Float32Array(N), gxA = new Float32Array(N), gyA = new Float32Array(N);
-  const hist = new Uint32Array(1025);
-  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
-    const i = y * w + x;
-    for (const p of planes) {
-      const gx = (p[i + 1] - p[i - 1]) * 2 + p[i - w + 1] - p[i - w - 1] + p[i + w + 1] - p[i + w - 1];
-      const gy = (p[i + w] - p[i - w]) * 2 + p[i + w - 1] - p[i - w - 1] + p[i + w + 1] - p[i - w + 1];
-      const m = Math.hypot(gx, gy);
-      if (m > mag[i]) { mag[i] = m; gxA[i] = gx; gyA[i] = gy; }
+// Thu ảnh về 224x224, lấy trung bình vùng để không bị răng cưa
+// win = [trái, trên, phải, dưới] là vùng cần soi, tính theo tỉ lệ ảnh; phần lòi ra ngoài lấy màu mép ảnh
+function aiInput(rgba, w, h, win) {
+  const out = new Float32Array(AI * AI * 3), mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225];
+  const ox = win[0] * w, oy = win[1] * h, sx = (win[2] - win[0]) * w / AI, sy = (win[3] - win[1]) * h / AI, nx = Math.max(2, Math.ceil(sx)), ny = Math.max(2, Math.ceil(sy));
+  for (let y = 0, o = 0; y < AI; y++) for (let x = 0; x < AI; x++, o += 3) {
+    let r = 0, g = 0, b = 0;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const p = (Math.max(0, Math.min(h - 1, (oy + (y + (j + 0.5) / ny) * sy) | 0)) * w + Math.max(0, Math.min(w - 1, (ox + (x + (i + 0.5) / nx) * sx) | 0))) * 4;
+      r += rgba[p]; g += rgba[p + 1]; b += rgba[p + 2];
     }
-    hist[Math.min(1024, mag[i] | 0)]++;
+    const n = nx * ny * 255;
+    out[o] = (r / n - mean[0]) / std[0]; out[o + 1] = (g / n - mean[1]) / std[1]; out[o + 2] = (b / n - mean[2]) / std[2];
   }
-  let acc = 0, p98 = 1024;
-  while (p98 > 0 && (acc += hist[p98]) < N * 0.02) p98--;
-  const thr = Math.max(14, p98 * 0.22);
+  return out;
+}
 
-  // Giữ lại đúng đường mép (mỏng 1 điểm ảnh) rồi bỏ phiếu Hough
-  const ori = new Uint8Array(N), diag = Math.ceil(Math.hypot(w, h)), RW = diag * 2 + 1;
-  const votes = new Float32Array(180 * RW), edges = [];
-  const cos = new Float32Array(180), sin = new Float32Array(180);
-  for (let t = 0; t < 180; t++) { cos[t] = Math.cos(t * Math.PI / 180); sin[t] = Math.sin(t * Math.PI / 180); }
-  for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
-    const i = y * w + x, m = mag[i];
-    if (m < thr) continue;
-    const dx = Math.round(gxA[i] / m), dy = Math.round(gyA[i] / m);
-    if (mag[i + dy * w + dx] > m || mag[i - dy * w - dx] >= m) continue;
-    const deg = (Math.round(Math.atan2(gyA[i], gxA[i]) * 180 / Math.PI) + 360) % 180;
-    ori[i] = deg + 1;
-    edges.push(i);
-    const wt = 0.5 + Math.min(1, m / (p98 + 1)) * 0.5;
-    for (let d = -3; d <= 3; d++) {
-      const t = (deg + d + 180) % 180;
-      votes[t * RW + Math.round(x * cos[t] + y * sin[t]) + diag] += wt;
+async function askAI(rgba, w, h, win = [0, 0, 1, 1]) {
+  const net = await loadAI();
+  const res = await net.run({ [net.inputNames[0]]: new ort.Tensor('float32', aiInput(rgba, w, h, win), [1, AI, AI, 3]) });
+  const c = res.coords.data, p = 1 / (1 + Math.exp(-res.score_logit.data[0]));
+  return { p, corners: [0, 1, 2, 3].map(i => [win[0] + c[i * 2] * (win[2] - win[0]), win[1] + c[i * 2 + 1] * (win[3] - win[1])]) };
+}
+
+const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+function quadOk(q) { // lồi, đúng chiều, không quá nhỏ, không góc quá nhọn
+  let area = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = q[(i + 3) % 4], b = q[i], c = q[(i + 1) % 4];
+    area += b[0] * c[1] - c[0] * b[1];
+    const ux = a[0] - b[0], uy = a[1] - b[1], vx = c[0] - b[0], vy = c[1] - b[1];
+    const s = (vx * uy - vy * ux) / (Math.hypot(ux, uy) * Math.hypot(vx, vy) + 1e-9);
+    if (s < 0.5) return false;
+  }
+  return area / 2;
+}
+
+/* Nhìn vào bên trong tờ giấy: có tay che không, và "dấu vân" để biết trang này chụp chưa */
+function inspect(rgba, w, h, corners) {
+  const W = 72, H = 96, img = warpTo({ data: rgba, w, h }, corners.map(p => [p[0] * w, p[1] * h]), W, H).data, N = W * H;
+  const lum = new Float32Array(N), order = [];
+  for (let i = 0; i < N; i++) { lum[i] = (img[i * 4] * 77 + img[i * 4 + 1] * 150 + img[i * 4 + 2] * 29) / 256; order.push(i); }
+  order.sort((a, b) => lum[b] - lum[a]);
+  const paper = [0, 1, 2].map(ch => { let s = 0; const n = (N * 0.3) | 0; for (let i = 0; i < n; i++) s += img[order[i] * 4 + ch]; return Math.max(20, s / n); });
+  // Vùng màu da nối liền từ mép giấy vào trong
+  const skin = new Uint8Array(N), stack = [];
+  for (let i = 0; i < N; i++) {
+    const r = img[i * 4] / paper[0], g = img[i * 4 + 1] / paper[1], b = img[i * 4 + 2] / paper[2], m = Math.max(r, g, b);
+    if (r === m && g >= b * 0.97 && (r - b) / m > 0.16 && (r - b) / m < 0.75 && m > 0.2) skin[i] = 1;
+  }
+  let hand = 0;
+  for (let i = 0; i < N; i++) {
+    const x = i % W, y = (i / W) | 0;
+    if (skin[i] !== 1 || (x > 1 && y > 1 && x < W - 2 && y < H - 2)) continue;
+    let n = 0, deep = 0; stack.push(i); skin[i] = 2;
+    while (stack.length) {
+      const p = stack.pop(), X = p % W, Y = (p / W) | 0; n++;
+      if (Math.min(X, Y, W - 1 - X, H - 1 - Y) > 5) deep++;
+      if (X && skin[p - 1] === 1) { skin[p - 1] = 2; stack.push(p - 1); }
+      if (X < W - 1 && skin[p + 1] === 1) { skin[p + 1] = 2; stack.push(p + 1); }
+      if (Y && skin[p - W] === 1) { skin[p - W] = 2; stack.push(p - W); }
+      if (Y < H - 1 && skin[p + W] === 1) { skin[p + W] = 2; stack.push(p + W); }
     }
+    if (deep > hand) hand = deep;
   }
+  // Dấu vân: chi tiết sáng tối sau khi trừ nền, nên không phụ thuộc bóng đổ
+  const base = Float32Array.from(lum); blur(base, W, H, 6);
+  const mark = new Float32Array(N); for (let i = 0; i < N; i++) mark[i] = lum[i] / Math.max(20, base[i]) - 1;
+  blur(mark, W, H, 1);
+  return { hand: hand / N, mark };
+}
 
-  const peaks = [], minVotes = Math.min(w, h) * 0.16;
-  for (let t = 0; t < 180; t++) for (let r = 1; r < RW - 1; r++) {
-    const v = votes[t * RW + r] + 0.5 * (votes[t * RW + r - 1] + votes[t * RW + r + 1]);
-    if (v > minVotes) peaks.push({ v, t, rho: r - diag });
+// Soi lại nhiều lần, có phóng vào tờ giấy, rồi lấy giá trị giữa cho từng góc
+async function lookCloser(rgba, w, h, first) {
+  const all = [first], xs = first.map(p => p[0]), ys = first.map(p => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), W = x1 - x0, H = y1 - y0;
+  for (const [m, dx, dy] of [[0.08, 0, 0], [0.14, 0.03, -0.03], [0.14, -0.03, 0.03], [0.22, 0, 0]]) {
+    const r = await askAI(rgba, w, h, [x0 - W * (m + dx), y0 - H * (m + dy), x1 + W * (m - dx), y1 + H * (m - dy)]);
+    if (r.p > 0.5) all.push(r.corners);
   }
-  peaks.sort((a, b) => b.v - a.v);
-  const hs = [], vs = [];
-  for (const p of peaks) {
-    const list = p.t > 45 && p.t < 135 ? hs : vs;
-    if (list.length >= 9) { if (hs.length >= 9 && vs.length >= 9) break; continue; }
-    const l = { t: p.t, rho: p.rho, c: cos[p.t], s: sin[p.t] };
-    // Hai đường coi là một nếu cắt ngang giữa ảnh ở gần nhau và cùng hướng
-    const near = list.some(q => {
-      if (angDiff(q.t, l.t) > 7) return false;
-      const a = (q.rho - q.c * w / 2 - q.s * h / 2) * (Math.abs(q.t - l.t) > 90 ? -1 : 1);
-      return Math.abs(a - (l.rho - l.c * w / 2 - l.s * h / 2)) < 7 * k;
-    });
-    if (!near) list.push(l);
-  }
-  if (hs.length < 2 || vs.length < 2) return null;
+  const mid = v => { v.sort((a, b) => a - b); const n = v.length >> 1; return v.length & 1 ? v[n] : (v[n - 1] + v[n]) / 2; };
+  return first.map((_, i) => [mid(all.map(c => c[i][0])), mid(all.map(c => c[i][1]))]);
+}
 
-  const reach = Math.max(2, Math.round(2 * k));
-  function support(a, b, cx, cy) {
-    const L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(8, Math.round(L / (3 * k)));
-    let nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L;
-    if ((cx - a[0]) * nx + (cy - a[1]) * ny < 0) { nx = -nx; ny = -ny; }
-    const deg = (Math.atan2(ny, nx) * 180 / Math.PI + 360) % 180;
-    let s = 0;
-    for (let q = 0; q <= n; q++) {
-      const px = a[0] + (b[0] - a[0]) * q / n, py = a[1] + (b[1] - a[1]) * q / n;
-      for (let o = 0; o <= reach * 2; o++) {
-        const off = o & 1 ? (o + 1) >> 1 : -(o >> 1);
-        const x = Math.round(px + nx * off), y = Math.round(py + ny * off);
-        if (x < 0 || y < 0 || x >= w || y >= h) continue;
-        const i = y * w + x;
-        if (ori[i] && angDiff(ori[i] - 1, deg) < 14) {
-          s += gxA[i] * nx + gyA[i] * ny > 0 ? 1 : 0.7; // giấy thường sáng hơn mặt bàn
-          break;
-        }
-      }
-    }
-    return s / (n + 1);
-  }
-
-  let best = null;
-  const mx = w * 0.03, my = h * 0.03;
-  const okPt = p => p && p[0] > -mx && p[1] > -my && p[0] < w + mx && p[1] < h + my;
-  for (let a = 0; a < hs.length; a++) for (let b = a + 1; b < hs.length; b++) {
-    const yA = (hs[a].rho - hs[a].c * w / 2) / hs[a].s, yB = (hs[b].rho - hs[b].c * w / 2) / hs[b].s;
-    if (Math.abs(yA - yB) < h * 0.15) continue;
-    const top = yA < yB ? hs[a] : hs[b], bot = yA < yB ? hs[b] : hs[a];
-    for (let c = 0; c < vs.length; c++) for (let d = c + 1; d < vs.length; d++) {
-      const xA = (vs[c].rho - vs[c].s * h / 2) / vs[c].c, xB = (vs[d].rho - vs[d].s * h / 2) / vs[d].c;
-      if (Math.abs(xA - xB) < w * 0.15) continue;
-      const lef = xA < xB ? vs[c] : vs[d], rig = xA < xB ? vs[d] : vs[c];
-      const q = [meet(top, lef), meet(top, rig), meet(bot, rig), meet(bot, lef)];
-      if (!q.every(okPt)) continue;
-      let area = 0, ok = true;
-      for (let i = 0; i < 4 && ok; i++) {
-        const p0 = q[(i + 3) % 4], p1 = q[i], p2 = q[(i + 1) % 4];
-        area += p1[0] * p2[1] - p2[0] * p1[1];
-        const ux = p0[0] - p1[0], uy = p0[1] - p1[1], vx = p2[0] - p1[0], vy = p2[1] - p1[1];
-        const co = (ux * vx + uy * vy) / (Math.hypot(ux, uy) * Math.hypot(vx, vy) + 1e-6);
-        if (Math.abs(co) > 0.62 || vx * uy - vy * ux < 0) ok = false;
-      }
-      const frac = area / 2 / N;
-      if (!ok || frac < 0.1) continue;
-      const cx = (q[0][0] + q[2][0]) / 2, cy = (q[0][1] + q[2][1]) / 2;
-      let sum = 0, min = 1;
-      for (let i = 0; i < 4; i++) {
-        const s = support(q[i], q[(i + 1) % 4], cx, cy);
-        sum += s; if (s < min) min = s;
-        if (min < 0.35) break;
-      }
-      if (min < 0.35) continue;
-      const score = (sum / 4 * 0.6 + min * 0.4) * (0.6 + 0.4 * Math.sqrt(frac));
-      if (!best || score > best.score) best = { score, q, lines: [top, rig, bot, lef] };
-    }
-  }
-  if (!best || best.score < 0.42) return null;
-
-  // Tinh chỉnh từng cạnh bằng các điểm mép nằm sát cạnh đó
-  const fit = best.lines.map((l, i) => {
-    const a = best.q[i], b = best.q[(i + 1) % 4], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L;
-    let n = 0, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0;
-    for (const e of edges) {
-      const x = e % w, y = (e / w) | 0, along = (x - a[0]) * ux + (y - a[1]) * uy;
-      if (along < L * 0.03 || along > L * 0.97) continue;
-      if (Math.abs((x - a[0]) * -uy + (y - a[1]) * ux) > 2.2 * k || angDiff(ori[e] - 1, l.t) > 10) continue;
-      n++; sx += x; sy += y; xx += x * x; yy += y * y; xy += x * y;
-    }
-    if (n < 10) return l;
-    const mxx = sx / n, myy = sy / n;
-    const th = 0.5 * Math.atan2(2 * (xy / n - mxx * myy), (xx / n - mxx * mxx) - (yy / n - myy * myy));
-    const c = -Math.sin(th), s = Math.cos(th);
-    return { c, s, rho: mxx * c + myy * s };
-  });
-  let q = [meet(fit[0], fit[3]), meet(fit[0], fit[1]), meet(fit[2], fit[1]), meet(fit[2], fit[3])];
-  if (!q.every(okPt)) q = best.q;
-  // Thụt vào một chút để không dính viền bàn
-  const cx = q.reduce((s, p) => s + p[0], 0) / 4, cy = q.reduce((s, p) => s + p[1], 0) / 4;
-  const clamp = v => Math.min(1, Math.max(0, v));
-  return {
-    score: best.score,
-    corners: q.map(p => [clamp((cx + (p[0] - cx) * 0.993 + 0.5) / w), clamp((cy + (p[1] - cy) * 0.993 + 0.5) / h)])
-  };
+// quick: dùng lúc ngắm; ngược lại là ảnh đã chụp
+async function detect(rgba, w, h, quick) {
+  const r = await askAI(rgba, w, h);
+  if (!quick && r.p > 0.3) r.corners = await lookCloser(rgba, w, h, r.corners);
+  const raw = r.corners.map(p => [clamp01(p[0]), clamp01(p[1])]);
+  const area = quadOk(raw), cx = raw.reduce((s, p) => s + p[0], 0) / 4, cy = raw.reduce((s, p) => s + p[1], 0) / 4;
+  if (!area || area < 0.04) return { p: Math.min(r.p, 0.2), corners: raw, area: 0 };
+  const out = { p: r.p, corners: raw.map(p => [cx + (p[0] - cx) * 0.994, cy + (p[1] - cy) * 0.994]), area };
+  if (quick) Object.assign(out, inspect(rgba, w, h, out.corners));
+  return out;
 }
 
 /* ---------- Kéo phẳng ---------- */
@@ -240,8 +186,9 @@ function outSize(q, maxSide, sw, sh) {
   return [Math.max(16, Math.round(W * s)), Math.max(16, Math.round(H * s))];
 }
 
-function warp(src, q, maxSide) {
-  const [W, H] = outSize(q, maxSide, src.w, src.h), m = homography(q);
+function warp(src, q, maxSide) { return warpTo(src, q, ...outSize(q, maxSide, src.w, src.h)); }
+function warpTo(src, q, W, H) {
+  const m = homography(q);
   const out = new Uint8ClampedArray(W * H * 4), S = src.data, sw = src.w, sh = src.h;
   let o = 0;
   for (let y = 0; y < H; y++) {
@@ -428,10 +375,11 @@ function render(corners, maxSide, st, strokes) {
   return { data: out, w, h };
 }
 
-self.onmessage = e => {
+self.onmessage = async e => {
   const m = e.data;
   try {
-    if (m.cmd === 'detect') self.postMessage({ id: m.id, res: detect(new Uint8ClampedArray(m.buf), m.w, m.h) });
+    if (m.cmd === 'detect') self.postMessage({ id: m.id, res: await detect(new Uint8ClampedArray(m.buf), m.w, m.h, m.quick) });
+    else if (m.cmd === 'warm') { await loadAI(); self.postMessage({ id: m.id, res: true }); }
     else if (m.cmd === 'render') {
       if (m.buf) { source = { key: m.key, data: new Uint8ClampedArray(m.buf), w: m.w, h: m.h }; flatCache = null; }
       if (!source || source.key !== m.key) throw new Error('Chưa nạp ảnh');

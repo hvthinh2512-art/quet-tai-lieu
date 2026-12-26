@@ -60,10 +60,12 @@ function shrink(src, max) {
   return c;
 }
 const pixels = c => c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data.buffer;
-async function findCorners(c) {
+async function look(c, quick) {
   const s = shrink(c, 640), buf = pixels(s);
-  const r = await finder({ cmd: 'detect', buf, w: s.width, h: s.height }, [buf]);
-  return r && r.corners;
+  return finder({ cmd: 'detect', quick, buf, w: s.width, h: s.height }, [buf]);
+}
+async function findCorners(c) {
+  try { const r = await look(c); return r.p > 0.5 && r.area ? r.corners : null; } catch (e) { console.warn(e); return null; }
 }
 function drawResult(r, c = canvasOf(r.w, r.h)) {
   c.width = r.w; c.height = r.h;
@@ -218,7 +220,7 @@ async function showCam(id) {
   $('cam').hidden = false; $('camErr').hidden = true; $('liveQ').toggleAttribute('hidden', true);
   $('last').hidden = true; $('lastGap').hidden = false; $('camDone').disabled = id === 'new';
   $('hint').textContent = 'Đang mở máy ảnh…'; $('torch').hidden = true; $('ring').setAttribute('stroke-dasharray', '0 100');
-  const me = cam = { doc: id === 'new' ? null : id, n: 0, quad: null, still: 0, armed: true, shooting: false, live: true };
+  const me = cam = { doc: id === 'new' ? null : id, n: 0, quad: null, shooting: false, live: true, last: null, changed: false, left: false, auto: () => $('auto').getAttribute('aria-pressed') === 'true' };
   leave = () => { me.live = false; if (me.stream) me.stream.getTracks().forEach(t => t.stop()); $('video').srcObject = null; };
   try {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('none');
@@ -239,39 +241,77 @@ async function showCam(id) {
   watch(me);
 }
 
-const HOLD = 900; // giữ yên bao lâu (mili giây) thì tự chụp
+/* Luật tự chụp. Chỉ chụp khi: AI chắc chắn có giấy, thấy đủ 4 góc, không có tay che,
+   giữ yên đủ lâu, và trang này chưa chụp. */
+const HOLD = 1000, SURE = 0.85, SEEN = 0.5, HAND = 0.07;
+const gap = (a, b) => Math.max(...a.map((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1])));
+
+// Độ giống nhau của hai trang (1 là y hệt), có dò lệch vài điểm ảnh
+function sameness(a, b) {
+  const W = 72, H = 96; let best = -1;
+  for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+    let s = 0, u = 0, v = 0;
+    for (let y = 6; y < H - 6; y++) for (let x = 6; x < W - 6; x++) { const p = a[y * W + x], q = b[(y + dy) * W + x + dx]; s += p * q; u += p * p; v += q * q; }
+    best = Math.max(best, s / Math.sqrt(u * v + 1e-9));
+  }
+  return best;
+}
+
+// Bao nhiêu phần khung hình đã đổi (0 là y nguyên)
+function differs(a, b) {
+  if (!a || !b) return 1;
+  let n = 0;
+  for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 36) n++;
+  return n / (a.length / 4);
+}
+
 async function watch(me) {
-  const v = $('video'), small = canvasOf(1, 1); let prev = null, miss = 0, since = 0;
+  const v = $('video'), small = canvasOf(1, 1); const cell = canvasOf(24, 24); let trail = [], miss = 0, since = 0, steady = 0, gone = 0, first = true, before = null, anchor = null;
   while (me.live) {
     const t0 = performance.now();
     if (v.videoWidth && !me.shooting && !document.hidden) {
+      if (first) $('hint').textContent = 'Đang chuẩn bị nhận diện giấy…';
       const s = 320 / Math.max(v.videoWidth, v.videoHeight);
       small.width = Math.round(v.videoWidth * s); small.height = Math.round(v.videoHeight * s);
-      const g = small.getContext('2d', { willReadFrequently: true }); g.drawImage(v, 0, 0, small.width, small.height);
-      const data = g.getImageData(0, 0, small.width, small.height).data;
-      const tiny = new Uint8Array(400);
-      for (let i = 0; i < 400; i++) tiny[i] = data[(Math.floor((Math.floor(i / 20) + 0.5) * small.height / 20) * small.width + Math.floor((i % 20 + 0.5) * small.width / 20)) * 4 + 1];
-      const buf = data.buffer, r = await finder({ cmd: 'detect', buf, w: small.width, h: small.height }, [buf]).catch(() => null);
+      small.getContext('2d', { willReadFrequently: true }).drawImage(v, 0, 0, small.width, small.height);
+      const g = cell.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high'; g.drawImage(small, 0, 0, 24, 24);
+      const now = new Uint8Array(pixels(cell)), buf = pixels(small);
+      let r = null, broken = false;
+      try { r = await finder({ cmd: 'detect', quick: true, buf, w: small.width, h: small.height }, [buf]); } catch (e) { broken = true; console.warn(e); }
       if (!me.live) return;
-      if (me.shooting) { since = 0; continue; }
-      // Vừa chụp xong thì chờ khung cảnh thay đổi (lật trang) mới tự chụp tiếp
-      if (!me.armed) {
-        if (!me.after) me.after = tiny;
-        let diff = 0; for (let i = 0; i < 400; i++) diff += Math.abs(tiny[i] - me.after[i]) > 24 ? 1 : 0;
-        if (diff > 40) { me.armed = true; me.after = null; }
+      if (me.shooting) { since = steady = 0; continue; }
+      if (broken) {
+        $('hint').textContent = 'Chưa tải được bộ nhận diện giấy. Bạn vẫn bấm nút để chụp được.'; me.quad = null; drawLive(null);
+        await new Promise(r => setTimeout(r, 3000)); continue;
       }
-      if (r) {
-        const moved = prev ? Math.max(...r.corners.map((p, i) => Math.hypot(p[0] - prev[i][0], p[1] - prev[i][1]))) : 1;
-        me.quad = prev && moved < 0.03 ? r.corners.map((p, i) => [p[0] * 0.6 + prev[i][0] * 0.4, p[1] * 0.6 + prev[i][1] * 0.4]) : r.corners;
-        if (moved > 0.018) since = performance.now();
-        prev = me.quad; miss = 0;
-      } else if (++miss > 3) { me.quad = prev = null; since = 0; }
-      const auto = $('auto').getAttribute('aria-pressed') === 'true';
-      const p = auto && me.armed && me.quad && since ? Math.min(1, (performance.now() - since) / HOLD) : 0;
+      first = false;
+      const seen = r.p > SEEN && r.area > 0;
+      if (seen) {
+        // Góc AI báo có thể rung nhẹ dù cảnh đứng yên, nên lấy giá trị giữa của vài khung gần nhất
+        if (trail.length && gap(r.corners, trail[trail.length - 1]) > 0.15) trail = [];
+        trail.push(r.corners); if (trail.length > 5) trail.shift();
+        me.quad = r.corners.map((_, i) => [0, 1].map(k => trail.map(c => c[i][k]).sort((a, b) => a - b)[trail.length >> 1]));
+        miss = 0; gone = 0;
+        const moved = differs(now, before) > 0.08 || (since && differs(now, anchor) > 0.15);
+        const cut = r.corners.some(p => p[0] < 0.006 || p[1] < 0.006 || p[0] > 0.994 || p[1] > 0.994);
+        const handy = r.hand > HAND, small = r.area < 0.12;
+        // Trang vừa chụp còn nằm đó thì không chụp nữa. Nếu giấy đã rời khung hẳn, nới ra một chút để trang cùng mẫu vẫn chụp được.
+        const done = me.last && r.mark && sameness(me.last, r.mark) > (me.left ? 0.6 : 0.5);
+        const still = !moved && trail.length > 2, ok = r.p > SURE && !cut && !handy && !small && !done && still;
+        if (me.last && !me.changed && (handy || !still || (r.mark && !done))) me.changed = true; // khung cảnh có đổi từ lần chụp trước
+        if (ok && (!me.last || me.changed)) { if (!since) { since = performance.now(); anchor = now; } steady++; } else since = steady = 0;
+        $('hint').textContent = cut ? 'Lùi máy ra một chút để thấy đủ 4 góc' : small ? 'Đưa máy lại gần hơn' : !me.auto() ? 'Đã thấy giấy, bấm nút để chụp'
+          : done || (me.last && !me.changed) ? 'Đã chụp trang này. Đặt trang khác, hoặc bấm nút' : handy ? 'Bỏ tay ra khỏi tờ giấy, hoặc tự bấm nút' : 'Giữ yên tay…';
+      } else {
+        since = steady = 0;
+        if (++miss > 4) { me.quad = null; trail = []; $('hint').textContent = 'Đưa cả tờ giấy vào khung'; }
+        if (me.last && ++gone > 5) me.left = me.changed = true;
+      }
+      before = now;
+      const p = me.auto() && since ? Math.min(1, (performance.now() - since) / HOLD) : 0;
       $('ring').setAttribute('stroke-dasharray', `${p * 100} 100`);
       drawLive(me.quad);
-      $('hint').textContent = !me.quad ? 'Đưa cả tờ giấy vào khung' : !auto ? 'Đã thấy giấy, bấm nút để chụp' : me.armed ? 'Giữ yên tay…' : 'Đã chụp. Lật sang trang kế tiếp';
-      if (p >= 1) { since = 0; shoot(); }
+      if (p >= 1 && steady >= 5) { since = steady = 0; await shoot(true); }
     }
     await new Promise(r => setTimeout(r, Math.max(30, 110 - (performance.now() - t0))));
   }
@@ -283,7 +323,7 @@ function drawLive(q) {
   if (q) $('liveQ').setAttribute('points', q.map(p => p[0] * W + ',' + p[1] * H).join(' '));
 }
 
-async function shoot() {
+async function shoot(auto) {
   const me = cam, v = $('video');
   if (!me || !me.live || me.shooting || !v.videoWidth) return;
   me.shooting = true;
@@ -296,19 +336,23 @@ async function shoot() {
     } catch { image = null; }
     const own = !image;
     if (own) { image = canvasOf(v.videoWidth, v.videoHeight); image.getContext('2d').drawImage(v, 0, 0); }
+    // Soi lại chính tấm vừa chụp: tự chụp mà ảnh không ra tờ giấy thì bỏ, không lưu
+    const seen = await look(image, true).catch(() => null);
+    if (auto && !(seen && seen.p > SURE && seen.hand < HAND && (!own || gap(seen.corners, guess) < 0.1))) { me.shooting = false; return; }
     $('flash').classList.remove('on'); void $('flash').offsetWidth; $('flash').classList.add('on');
     if (navigator.vibrate) navigator.vibrate(40);
     if (!me.doc) me.doc = await newDoc();
     await addPage(me.doc, image, own ? guess : null);
+    me.last = seen && seen.mark || null; me.changed = me.left = false;
     me.n++;
     if (me.live) {
       $('lastImg').src = shrink(image, 160).toDataURL('image/jpeg', 0.7); $('lastN').textContent = me.n;
       $('last').hidden = false; $('lastGap').hidden = true; $('camDone').disabled = false;
     }
   } catch (e) { console.error(e); toast('Chưa chụp được: ' + e.message); }
-  me.armed = false; me.after = null; me.shooting = false;
+  me.shooting = false;
 }
-$('shot').onclick = () => $('camErr').hidden ? shoot() : $('sys').click();
+$('shot').onclick = () => $('camErr').hidden ? shoot(false) : $('sys').click();
 $('auto').onclick = e => { const on = e.currentTarget.getAttribute('aria-pressed') !== 'true'; e.currentTarget.setAttribute('aria-pressed', on); localStorage.setItem('tuChup', on ? 1 : 0); };
 $('auto').setAttribute('aria-pressed', localStorage.getItem('tuChup') !== '0');
 $('camDone').onclick = $('last').onclick = $('camX').onclick = () => go(cam && cam.doc ? '#/doc/' + cam.doc : '#/');
@@ -587,3 +631,5 @@ $('pdfShare').onclick = async () => {
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 route();
+// Nạp sẵn bộ nhận diện để mở máy ảnh là dùng được ngay
+setTimeout(() => finder({ cmd: 'warm' }).catch(() => {}), 800);

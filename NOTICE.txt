@@ -1,0 +1,9 @@
+Third-party files in this folder
+
+ort.wasm.min.js
+  onnxruntime-web 1.23.2, Copyright (c) Microsoft Corporation, MIT License
+  https://github.com/microsoft/onnxruntime
+
+doccornernet_lean.ort, ort-wasm-simd-threaded.wasm, ort-wasm-simd-threaded.mjs
+  scanic-ml 0.2.0, package licensed MIT
+  https://github.com/marquaye/scanic
